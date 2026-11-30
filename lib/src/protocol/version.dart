@@ -33,7 +33,7 @@ final class ProtocolVersion {
   String toString() => '$major.$minor';
 }
 
-const protocolVersion = ProtocolVersion(1, 11);
+const protocolVersion = ProtocolVersion(1, 12);
 const wsSubprotocol = 'gaviero.v1';
 const wsPath = '/v1/ws';
 

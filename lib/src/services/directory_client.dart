@@ -180,6 +180,7 @@ final class DirectoryClient {
             lastUnknown: false,
             inUse: info.clientConnected,
             lastActivity: info.lastActivityAt,
+            status: info.status,
           ),
           DateTime.tryParse(info.startedAt)?.toUtc(),
         );
