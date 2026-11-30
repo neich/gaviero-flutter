@@ -5,6 +5,7 @@ library;
 
 import 'dart:convert';
 
+import '../protocol/directory.dart';
 import 'kv.dart';
 
 const instancesV2Key = 'instances_v2';
@@ -109,6 +110,10 @@ final class InstanceRecord {
   /// Orders the picker, most recent first. Kept across desktop restarts.
   final String? lastActivity;
 
+  /// 1.12: the instance's state as its directory last reported it (counts
+  /// and a headline). Shown only while the instance is online.
+  final InstanceStatusDigest? status;
+
   const InstanceRecord({
     required this.machineHost,
     this.workspaceId,
@@ -120,6 +125,7 @@ final class InstanceRecord {
     this.lastUnknown = false,
     this.lastUsed,
     this.lastActivity,
+    this.status,
   });
 
   InstanceKey get key => InstanceKey(machineHost, workspaceId);
@@ -142,6 +148,7 @@ final class InstanceRecord {
     bool? lastUnknown,
     String? lastUsed,
     String? lastActivity,
+    InstanceStatusDigest? status,
   }) =>
       InstanceRecord(
         machineHost: machineHost,
@@ -154,6 +161,7 @@ final class InstanceRecord {
         lastUnknown: lastUnknown ?? this.lastUnknown,
         lastUsed: lastUsed ?? this.lastUsed,
         lastActivity: lastActivity ?? this.lastActivity,
+        status: status ?? this.status,
       );
 
   Map<String, Object?> toJson() => {
@@ -167,6 +175,7 @@ final class InstanceRecord {
         'last_unknown': lastUnknown,
         if (lastUsed != null) 'last_used': lastUsed,
         if (lastActivity != null) 'last_activity': lastActivity,
+        if (status != null) 'status': status!.toJson(),
       };
 
   factory InstanceRecord.fromJson(Map<String, Object?> json) => InstanceRecord(
@@ -180,6 +189,10 @@ final class InstanceRecord {
         lastUnknown: json['last_unknown'] as bool? ?? false,
         lastUsed: json['last_used'] as String?,
         lastActivity: json['last_activity'] as String?,
+        status: json['status'] is Map
+            ? InstanceStatusDigest.fromJson(
+                Map<String, Object?>.from(json['status'] as Map))
+            : null,
       );
 }
 
@@ -336,6 +349,7 @@ final class InstanceStore {
         lastUnknown: record.lastUnknown,
         lastUsed: record.lastUsed ?? prev.lastUsed,
         lastActivity: _later(record, prev)?.lastActivity,
+        status: record.status,
       );
     } else {
       instances.add(record);

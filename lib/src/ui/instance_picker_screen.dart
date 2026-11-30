@@ -446,6 +446,40 @@ class _InstanceRow extends StatelessWidget {
               ),
             ],
           ),
+          // 1.12: what the instance is doing, while it is online.
+          if (inst.status != null && !isOffline) ...[
+            Row(
+              key: ValueKey('instance-status-$id'),
+              children: [
+                Icon(
+                  inst.status!.waiting > 0
+                      ? Icons.warning_amber
+                      : inst.status!.review > 0
+                          ? Icons.rate_review_outlined
+                          : inst.status!.working > 0
+                              ? Icons.autorenew
+                              : Icons.pause_circle_outline,
+                  size: 14,
+                  color: inst.status!.waiting > 0
+                      ? Colors.amber
+                      : inst.status!.review > 0
+                          ? Colors.blue
+                          : inst.status!.working > 0
+                              ? Colors.green
+                              : null,
+                ),
+                const SizedBox(width: 4),
+                Text(inst.status!.label),
+              ],
+            ),
+            if (inst.status!.headline != null)
+              Text(
+                inst.status!.headline!,
+                key: ValueKey('instance-headline-$id'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+          ],
           if (inst.lastActivity != null)
             Text(
               'Last activity ${inst.lastActivity}',
