@@ -206,6 +206,14 @@ from the desktop's tree-sitter captures; Markdown opens in **Preview** with a
 and binary files are not shown. Nothing here writes — there is no save,
 rename, or delete action.
 
+The search button in an open file's title bar finds text in what is shown:
+a Markdown **Preview** is searched as rendered (no `**`, link targets or
+fence markers), **Raw** and code as written, ignoring case. Every match is
+highlighted, the current one in orange, with a `3/12` counter; the ↑ and ↓
+arrows step through them and wrap at either end. A new search starts at the
+top of the view rather than the top of the file. Back (or the arrow on the
+left) closes the search before it closes the file.
+
 Links in a Markdown preview are followed. `http`, `https`, and `mailto`
 links (bare URLs too) open in the phone's browser or mail app; other schemes
 and paths on the computer's disk are refused with a message. Workspace links

@@ -7,6 +7,7 @@ import '../transport/connection.dart';
 import '../util/links.dart';
 import '../util/markdown_anchors.dart';
 import '../util/utf8_spans.dart';
+import 'find_in_page.dart';
 import 'link_actions.dart';
 import 'message_widgets.dart';
 import 'theme.dart';
@@ -20,6 +21,10 @@ import 'theme.dart';
 /// (`#L42`, `#L10-L20`) scrolls to those lines and marks them — in the Raw
 /// view for Markdown, where lines exist — and a heading anchor (`#install`)
 /// scrolls the preview to that heading.
+///
+/// The search button finds text in what is shown — the rendered preview or
+/// the raw text — highlights every match and steps through them with the
+/// arrows, wrapping at either end.
 class FileViewScreen extends StatefulWidget {
   final RemoteController controller;
   final String path;
@@ -61,6 +66,16 @@ class _FileViewScreenState extends State<FileViewScreen> {
   /// The Markdown preview, one widget per heading so links can reach them.
   List<MarkdownSection> _sections = const [];
   List<GlobalKey> _sectionKeys = const [];
+
+  /// Find in page: open while [_searching]; the matches of [_query] in the
+  /// shown text, [_current] the one the arrows are on.
+  bool _searching = false;
+  final _query = TextEditingController();
+  List<TextMatch> _matches = const [];
+  int _current = 0;
+  final _contentKey = GlobalKey();
+  bool _refreshScheduled = false;
+  bool _revealPending = false;
 
   RemoteConnection get _connection => widget.controller.connection;
 
@@ -155,6 +170,67 @@ class _FileViewScreenState extends State<FileViewScreen> {
     Scrollable.ensureVisible(target);
   }
 
+  void _openSearch() => setState(() => _searching = true);
+
+  void _closeSearch() {
+    setState(() {
+      _searching = false;
+      _query.clear();
+      _matches = const [];
+      _current = 0;
+    });
+  }
+
+  void _queryChanged() {
+    setState(() {});
+    _scheduleRefresh(reveal: true);
+  }
+
+  /// Finds the matches again once the next frame is laid out. With
+  /// [reveal] the search starts over from the top of the view (a new query,
+  /// the other Markdown view) and scrolls to its match.
+  void _scheduleRefresh({bool reveal = false}) {
+    _revealPending |= reveal;
+    if (_refreshScheduled) return;
+    _refreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshScheduled = false;
+      _refreshMatches();
+    });
+  }
+
+  void _refreshMatches() {
+    if (!mounted) return;
+    final reveal = _revealPending;
+    _revealPending = false;
+    final root = _contentKey.currentContext?.findRenderObject();
+    final matches = _searching && root is RenderBox
+        ? collectMatches(root, _query.text)
+        : const <TextMatch>[];
+    var current = _current;
+    if (reveal && root is RenderBox) {
+      current = firstVisibleMatch(matches, root);
+    } else if (current >= matches.length) {
+      current = 0;
+    }
+    if (!sameMatches(matches, _matches) || current != _current) {
+      setState(() {
+        _matches = matches;
+        _current = current;
+      });
+    } else {
+      _matches = matches;
+    }
+    if (reveal && matches.isNotEmpty) revealMatch(matches[current]);
+  }
+
+  /// Moves to the next ([delta] 1) or previous (-1) match, wrapping.
+  void _step(int delta) {
+    if (_matches.isEmpty) return;
+    setState(() => _current = (_current + delta) % _matches.length);
+    revealMatch(_matches[_current]);
+  }
+
   /// A file that failed while offline loads itself once the link is back.
   void _connectionChanged() {
     if (!mounted) return;
@@ -182,6 +258,7 @@ class _FileViewScreenState extends State<FileViewScreen> {
           _sections = sections;
           _sectionKeys = [for (final _ in sections) GlobalKey()];
         });
+        if (_searching) _scheduleRefresh(reveal: true);
         if (_jumpPending) {
           WidgetsBinding.instance.addPostFrameCallback((_) => _jump());
         }
@@ -201,15 +278,84 @@ class _FileViewScreenState extends State<FileViewScreen> {
   void dispose() {
     _connection.removeListener(_connectionChanged);
     _scroll.dispose();
+    _query.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final content = _content;
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.name)),
-      body: SafeArea(child: _body(content)),
+    // Text can move or change under an open search (a link into this file,
+    // a reload); the matches follow it after layout.
+    if (_searching) _scheduleRefresh();
+    return PopScope(
+      // Back closes the search first, then the file.
+      canPop: !_searching,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _closeSearch();
+      },
+      child: Scaffold(
+        appBar: _searching ? _searchBar() : _titleBar(content),
+        body: SafeArea(child: _body(content)),
+      ),
+    );
+  }
+
+  AppBar _titleBar(FileContent? content) => AppBar(
+    title: Text(widget.name),
+    actions: [
+      if (content != null && content.viewable)
+        IconButton(
+          icon: const Icon(Icons.search),
+          tooltip: 'Find in file',
+          onPressed: _openSearch,
+        ),
+    ],
+  );
+
+  AppBar _searchBar() {
+    final theme = Theme.of(context);
+    final found = _matches.isNotEmpty;
+    return AppBar(
+      leading: IconButton(
+        icon: const Icon(Icons.arrow_back),
+        tooltip: 'Close search',
+        onPressed: _closeSearch,
+      ),
+      titleSpacing: 0,
+      title: TextField(
+        controller: _query,
+        autofocus: true,
+        textInputAction: TextInputAction.search,
+        style: theme.textTheme.titleMedium,
+        decoration: const InputDecoration(
+          hintText: 'Find in file',
+          border: InputBorder.none,
+        ),
+        onChanged: (_) => _queryChanged(),
+      ),
+      actions: [
+        if (_query.text.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: Text(
+              found ? '${_current + 1}/${_matches.length}' : '0/0',
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: found ? null : theme.colorScheme.error,
+              ),
+            ),
+          ),
+        IconButton(
+          icon: const Icon(Icons.keyboard_arrow_up),
+          tooltip: 'Previous match',
+          onPressed: found ? () => _step(-1) : null,
+        ),
+        IconButton(
+          icon: const Icon(Icons.keyboard_arrow_down),
+          tooltip: 'Next match',
+          onPressed: found ? () => _step(1) : null,
+        ),
+      ],
     );
   }
 
@@ -256,8 +402,10 @@ class _FileViewScreenState extends State<FileViewScreen> {
                 ButtonSegment(value: false, label: Text('Raw')),
               ],
               selected: {_preview},
-              onSelectionChanged: (selection) =>
-                  setState(() => _preview = selection.first),
+              onSelectionChanged: (selection) {
+                setState(() => _preview = selection.first);
+                if (_searching) _scheduleRefresh(reveal: true);
+              },
             ),
           ),
         if (content.spansTruncated)
@@ -269,7 +417,18 @@ class _FileViewScreenState extends State<FileViewScreen> {
           child: SingleChildScrollView(
             controller: _scroll,
             padding: const EdgeInsets.all(12),
-            child: _contentBody(content),
+            // Its own layer: scrolling moves the picture instead of
+            // repainting the text and the match highlights every frame.
+            child: RepaintBoundary(
+              child: MatchHighlights(
+                key: _contentKey,
+                matches: _searching ? _matches : const [],
+                current: _matches.isEmpty ? null : _current,
+                color: const Color(0xFFFFD54F).withValues(alpha: 0.35),
+                currentColor: const Color(0xFFFF9800).withValues(alpha: 0.5),
+                child: _contentBody(content),
+              ),
+            ),
           ),
         ),
       ],
