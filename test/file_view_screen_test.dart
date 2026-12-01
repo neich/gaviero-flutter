@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gaviero_remote/src/ui/file_view_screen.dart';
+import 'package:gaviero_remote/src/ui/find_in_page.dart';
 import 'package:gaviero_remote/src/ui/link_actions.dart';
 import 'package:gaviero_remote/src/ui/message_widgets.dart';
 
@@ -432,6 +433,196 @@ void main() {
       expect(scrollable.position.pixels, greaterThan(0));
       await _teardown(tester, controller);
     });
+  });
+
+  group('find in page', () {
+    Future<(dynamic, _Replies)> open(
+      WidgetTester tester, {
+      String path = 'repo/docs/guide.md',
+      String language = 'markdown',
+      required String content,
+    }) async {
+      final (controller, socket) = (await tester.runAsync(
+        () => connected(capabilities: ['file_browser']),
+      ))!;
+      final replies = _Replies(socket);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FileViewScreen(
+            controller: controller,
+            path: path,
+            name: path.split('/').last,
+          ),
+        ),
+      );
+      await tester.pump();
+      replies.file(_content(path: path, language: language, content: content));
+      await tester.pump();
+      return (controller, replies);
+    }
+
+    Future<void> search(WidgetTester tester, String query) async {
+      if (find.byTooltip('Find in file').evaluate().isNotEmpty) {
+        await tester.tap(find.byTooltip('Find in file'));
+        await tester.pump();
+      }
+      await tester.enterText(find.byType(TextField), query);
+      await tester.pump();
+      await tester.pump();
+    }
+
+    String counter(WidgetTester tester) => tester
+        .widgetList<Text>(find.byType(Text))
+        .map((t) => t.data ?? '')
+        .firstWhere((s) => RegExp(r'^\d+/\d+$').hasMatch(s));
+
+    RenderMatchHighlights highlights(WidgetTester tester) =>
+        tester.renderObject(find.byType(MatchHighlights));
+
+    String longDoc() => [
+      'Intro mentions the needle once.',
+      for (var i = 1; i <= 40; i++) '## Part $i\n\nfiller $i\n',
+      '## The End\n\nthe NEEDLE again, then a needle.',
+    ].join('\n');
+
+    testWidgets('counts matches and steps through them, wrapping', (
+      tester,
+    ) async {
+      final (controller, _) = await open(tester, content: longDoc());
+      final scrollable = tester.state<ScrollableState>(
+        find.byType(Scrollable).last,
+      );
+      await search(tester, 'needle');
+      expect(counter(tester), '1/3');
+      expect(scrollable.position.pixels, 0);
+
+      await tester.tap(find.byTooltip('Next match'));
+      await tester.pump();
+      expect(counter(tester), '2/3');
+      // The second match is at the end of the document.
+      expect(scrollable.position.pixels, greaterThan(0));
+      final shown = tester.getRect(find.byType(SingleChildScrollView));
+      final text = find.textContaining('NEEDLE', findRichText: true).last;
+      expect(shown.contains(tester.getCenter(text)), isTrue);
+
+      await tester.tap(find.byTooltip('Next match'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Next match'));
+      await tester.pump();
+      expect(counter(tester), '1/3');
+      await tester.tap(find.byTooltip('Previous match'));
+      await tester.pump();
+      expect(counter(tester), '3/3');
+      await _teardown(tester, controller);
+    });
+
+    testWidgets('searches the preview as rendered and Raw as written', (
+      tester,
+    ) async {
+      final (controller, _) = await open(
+        tester,
+        content: 'Some **bold** words and [a link](https://example.com/bold).',
+      );
+      await search(tester, 'bold words');
+      expect(counter(tester), '1/1');
+      await search(tester, 'example');
+      expect(counter(tester), '0/0');
+      expect(tester.widget<IconButton>(
+        find.widgetWithIcon(IconButton, Icons.keyboard_arrow_down),
+      ).onPressed, isNull);
+
+      await tester.tap(find.text('Raw'));
+      await tester.pump();
+      await tester.pump();
+      expect(counter(tester), '1/1');
+      await search(tester, 'bold');
+      expect(counter(tester), '1/2');
+      expect(highlights(tester).matches.length, 2);
+      await _teardown(tester, controller);
+    });
+
+    testWidgets('code files are searchable too', (tester) async {
+      final (controller, _) = await open(
+        tester,
+        path: 'repo/src/main.rs',
+        language: 'rust',
+        content: 'fn main() {\n    let main_value = 1;\n}',
+      );
+      await search(tester, 'MAIN');
+      expect(counter(tester), '1/2');
+      await _teardown(tester, controller);
+    });
+
+    testWidgets('finds text in code blocks and tables of the preview', (
+      tester,
+    ) async {
+      final (controller, _) = await open(
+        tester,
+        content: [
+          'Prose with a needle.',
+          '',
+          '```rust',
+          'let needle = 1;',
+          '```',
+          '',
+          '| a | b |',
+          '|---|---|',
+          '| ${'wide ' * 30} | needle |',
+        ].join('\n'),
+      );
+      await search(tester, 'needle');
+      expect(counter(tester), '1/3');
+      // The last one sits off to the right of a table that scrolls sideways.
+      await tester.tap(find.byTooltip('Previous match'));
+      await tester.pump();
+      expect(counter(tester), '3/3');
+      expect(tester.takeException(), isNull);
+      await _teardown(tester, controller);
+    });
+
+    testWidgets('a new search starts where the view is', (tester) async {
+      final (controller, _) = await open(tester, content: longDoc());
+      final scrollable = tester.state<ScrollableState>(
+        find.byType(Scrollable).last,
+      );
+      scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+      await tester.pump();
+      await search(tester, 'needle');
+      expect(counter(tester), '2/3');
+      await _teardown(tester, controller);
+    });
+
+    testWidgets('back closes the search before the file', (tester) async {
+      final (controller, _) = await open(tester, content: longDoc());
+      await search(tester, 'needle');
+      expect(highlights(tester).matches.length, 3);
+
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byTooltip('Find in file'), findsOneWidget);
+      expect(find.byType(FileViewScreen), findsOneWidget);
+      expect(highlights(tester).matches.length, 0);
+
+      // Reopened, it starts empty.
+      await tester.tap(find.byTooltip('Find in file'));
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      await tester.tap(find.byTooltip('Close search'));
+      await tester.pump();
+      expect(find.byType(TextField), findsNothing);
+      await _teardown(tester, controller);
+    });
+  });
+
+  test('findAll ignores case and keeps offsets in the original text', () {
+    expect(findAll('Café CAFÉ café', 'café').map((r) => r.start), [0, 5, 10]);
+    expect(findAll('a.b axb', 'a.b').map((r) => (r.start, r.end)), [(0, 3)]);
+    expect(findAll('aaaa', 'aa').length, 2);
+    expect(findAll('anything', ''), isEmpty);
   });
 
   testWidgets('a line target scrolls the code to that line and marks it', (
