@@ -28,12 +28,15 @@ class _ShellScreenState extends State<ShellScreen>
   final _sent = <int, List<String>>{};
   /// The list ↑/↓ walk, captured when a recall starts: the tab's own shell
   /// history from the server, or [_sent]. Only single-line entries — the box
-  /// is one line.
+  /// is one line — each once, and only those containing [_recallFilter].
   List<String> _recallList = const [];
   /// Position in [_recallList] while recalling, or null on the live line.
   int? _recallAt;
   /// The line being typed when recall started, restored past the newest entry.
   String _liveLine = '';
+  /// [_liveLine] trimmed: when not empty, recall walks only the commands that
+  /// contain it (ignoring case).
+  String _recallFilter = '';
   bool _loadingHistory = false;
   Timer? _timer;
   List<Map<String, Object?>> _tabs = [];
@@ -234,7 +237,9 @@ class _ShellScreenState extends State<ShellScreen>
   /// with the caret at its end, to be edited there; nothing reaches the shell
   /// until Enter. The list is read when a recall starts: from the server
   /// (`shell_history` — the shell's own history file, so commands typed on the
-  /// computer are there too), else the commands sent from this screen.
+  /// computer are there too), else the commands sent from this screen. Text
+  /// already in the box filters it: only commands containing that text
+  /// (ignoring case, and other than that text itself) are walked.
   Future<void> _recall(int step) async {
     if (!_fieldEnabled || _loadingHistory) return;
     final at = _recallAt;
@@ -242,20 +247,39 @@ class _ShellScreenState extends State<ShellScreen>
       if (step > 0) return;
       final id = _selected!;
       final generation = _generation;
+      final live = _input.text;
+      final filter = live.trim();
       final list = _serverHistory
-          ? await _loadHistory(id)
+          // A filter keeps only a few entries: read as many as the server
+          // gives.
+          ? await _loadHistory(id, filter.isEmpty ? 200 : 500)
           : List.of(_sent[id] ?? const <String>[]);
       if (!mounted || generation != _generation || list == null) return;
-      final lines = [for (final c in list) if (!c.contains('\n')) c];
-      if (lines.isEmpty) return;
-      _recallList = lines;
-      _liveLine = _input.text;
-      _recallAt = lines.length - 1;
+      // The box may have changed while the server answered.
+      if (_input.text != live || _recallAt != null) return;
+      final lines = _recallCandidates(list, filter);
+      if (lines.isEmpty) {
+        if (filter.isNotEmpty) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(
+              content: Text('No command in the history contains “$filter”.'),
+              duration: const Duration(seconds: 2),
+            ));
+        }
+        return;
+      }
+      setState(() {
+        _recallList = lines;
+        _liveLine = live;
+        _recallFilter = filter;
+        _recallAt = lines.length - 1;
+      });
     } else {
       final next = at + step;
       if (next >= _recallList.length) {
         final live = _liveLine;
-        _resetRecall();
+        setState(_resetRecall);
         _setInput(live);
         return;
       }
@@ -264,13 +288,32 @@ class _ShellScreenState extends State<ShellScreen>
     _setInput(_recallList[_recallAt!]);
   }
 
-  /// The selected tab's shell history, oldest first; null when it could not
-  /// be read (the failure is shown, the box is left alone).
-  Future<List<String>?> _loadHistory(int id) async {
+  /// The entries of [history] (oldest first) that recall walks, oldest first:
+  /// single-line, each only at its newest position, and — with a [filter] —
+  /// containing it, ignoring case, without being just that text.
+  static List<String> _recallCandidates(List<String> history, String filter) {
+    final needle = filter.toLowerCase();
+    final seen = <String>{};
+    final newestFirst = <String>[];
+    for (final command in history.reversed) {
+      if (command.contains('\n') || !seen.add(command)) continue;
+      if (needle.isNotEmpty) {
+        final lower = command.toLowerCase();
+        if (!lower.contains(needle) || lower.trim() == needle) continue;
+      }
+      newestFirst.add(command);
+    }
+    return newestFirst.reversed.toList();
+  }
+
+  /// The selected tab's last [count] distinct shell-history commands, oldest
+  /// first; null when they could not be read (the failure is shown, the box is
+  /// left alone).
+  Future<List<String>?> _loadHistory(int id, int count) async {
     setState(() => _loadingHistory = true);
     try {
       final outcome = await _connection.send(
-          RequestTerminals(terminalId: id, history: 200));
+          RequestTerminals(terminalId: id, history: count));
       if (outcome is CommandOk) {
         final result = outcome.result.result as Map<String, Object?>;
         if (result['selected_id'] != id) return null;
@@ -301,6 +344,7 @@ class _ShellScreenState extends State<ShellScreen>
     _recallList = const [];
     _recallAt = null;
     _liveLine = '';
+    _recallFilter = '';
   }
 
   /// Moves the box's caret; [to] maps the current caret to the new one.
@@ -495,8 +539,12 @@ class _ShellScreenState extends State<ShellScreen>
                   contentPadding: const EdgeInsets.symmetric(
                       horizontal: 12, vertical: 16),
                   hintText: 'Command',
-                  helperText: _fieldEnabled
-                      ? '↑ ↓ history · edit here · Enter runs it' : null,
+                  helperText: !_fieldEnabled
+                      ? null
+                      : _recallAt != null && _recallFilter.isNotEmpty
+                      ? '↑ ↓ history containing “$_recallFilter”'
+                      : '↑ ↓ history (type first to filter) · Enter runs it',
+                  helperMaxLines: 1,
                 ),
                 onSubmitted: (_) => _send('\r'),
               ),

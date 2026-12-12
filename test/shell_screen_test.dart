@@ -217,6 +217,46 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets('text in the box filters the shell history ↑ walks',
+      (tester) async {
+    final (controller, socket, reply) = await openShell(
+        tester, ['shell_sessions', 'shell_history']);
+
+    await tester.enterText(find.byKey(const Key('shell-command')), ' Cargo ');
+    await tester.tap(find.text('↑'));
+    await tester.pump();
+    // A filter reads the longest history the server gives.
+    expect(socket.sent
+        .lastWhere((f) => f['type'] == 'request_terminals')['payload'],
+        {'terminal_id': 2, 'history': 500});
+    reply('request_terminals', {
+      'terminals': [{'id': 2, 'title': 'pwsh', 'cwd': 'C:/repo', 'spawned': true}],
+      'selected_id': 2,
+      'history': [
+        'cargo test', 'git status', 'cargo', 'cargo build\n--release',
+        'Cargo build --release', 'ls',
+      ],
+    });
+    await tester.pump();
+    await tester.pump();
+    expect(box(tester).text, 'Cargo build --release');
+    expect(find.text('↑ ↓ history containing “Cargo”'), findsOneWidget);
+    // The typed text alone and multi-line entries are skipped.
+    await tester.tap(find.text('↑'));
+    await tester.pump();
+    expect(box(tester).text, 'cargo test');
+    await tester.tap(find.text('↓'));
+    await tester.pump();
+    await tester.tap(find.text('↓'));
+    await tester.pump();
+    expect(box(tester).text, ' Cargo ');
+    expect(socket.sent.where((f) => f['type'] == 'terminal_input'), isEmpty);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() => controller.connection.stop());
+    controller.dispose();
+  });
+
   testWidgets('without shell_history, ↑/↓ walk the commands sent from the phone',
       (tester) async {
     final (controller, socket, reply) = await openShell(tester, ['shell_sessions']);
@@ -229,22 +269,55 @@ void main() {
     }
 
     await run('git status');
+    await run('cargo build');
     await run('git diff');
+    await run('git status');
     final requests = socket.sent
         .where((f) => f['type'] == 'request_terminals').length;
+    Future<void> up() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+    }
+    Future<void> down() async {
+      await tester.tap(find.text('↓'));
+      await tester.pump();
+    }
 
-    await tester.enterText(find.byKey(const Key('shell-command')), 'half');
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pump();
-    expect(box(tester).text, 'git diff');
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pump();
+    // An empty box walks every command, each once, newest first.
+    await up();
     expect(box(tester).text, 'git status');
-    await tester.tap(find.text('↓'));
-    await tester.pump();
-    await tester.tap(find.text('↓'));
-    await tester.pump();
-    expect(box(tester).text, 'half');
+    await up();
+    expect(box(tester).text, 'git diff');
+    await up();
+    expect(box(tester).text, 'cargo build');
+    await up();
+    expect(box(tester).text, 'cargo build');
+    await down();
+    await down();
+    await down();
+    expect(box(tester).text, isEmpty);
+
+    // Text in the box filters the walk, ignoring case; ↓ past the newest
+    // match brings the typed text back.
+    await tester.enterText(find.byKey(const Key('shell-command')), 'GIT');
+    await up();
+    expect(box(tester).text, 'git status');
+    expect(find.text('↑ ↓ history containing “GIT”'), findsOneWidget);
+    await up();
+    expect(box(tester).text, 'git diff');
+    await up();
+    expect(box(tester).text, 'git diff');
+    await down();
+    await down();
+    expect(box(tester).text, 'GIT');
+    expect(find.text('↑ ↓ history containing “GIT”'), findsNothing);
+
+    // No match leaves the box alone and says so.
+    await tester.enterText(find.byKey(const Key('shell-command')), 'npm');
+    await up();
+    expect(box(tester).text, 'npm');
+    expect(find.text('No command in the history contains “npm”.'),
+        findsOneWidget);
     // Recall never asks an older server for history.
     expect(socket.sent
         .where((f) => f['type'] == 'request_terminals' &&
