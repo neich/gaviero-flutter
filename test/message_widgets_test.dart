@@ -1,9 +1,10 @@
 /// Reasoning blocks collapse behind a "Thinking…" header (the raw
-/// `<think>` framing never reaches the screen) and long code lines wrap
-/// instead of scrolling sideways.
+/// `<think>` framing never reaches the screen), long code lines wrap
+/// instead of scrolling sideways, and code blocks copy to the clipboard.
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gaviero_remote/src/protocol/protocol.dart';
 import 'package:gaviero_remote/src/ui/message_widgets.dart';
@@ -108,6 +109,63 @@ void main() {
             matching: find.byType(SingleChildScrollView)),
         findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  group('the copy button', () {
+    late List<String> copied;
+
+    setUp(() {
+      copied = [];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+    });
+
+    tearDown(() => TestDefaultBinaryMessengerBinding
+        .instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    testWidgets('copies a server code block without fences or a final newline',
+        (tester) async {
+      const content = 'Run:\n```bash\ncargo build\ncargo test\n```\nDone.';
+      final start = content.indexOf('```');
+      final end = content.lastIndexOf('```') + 3;
+      await tester.pumpWidget(_host(MessageBubble(
+        message: _assistant(content, codeBlocks: [
+          CodeBlock(
+              startByte: start,
+              endByte: end,
+              language: 'bash',
+              truncated: false,
+              spans: const []),
+        ]),
+      )));
+
+      await tester.tap(find.byTooltip('Copy'));
+      await tester.pump();
+      expect(copied, ['cargo build\ncargo test']);
+      expect(find.byIcon(Icons.check), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.byIcon(Icons.copy), findsOneWidget);
+    });
+
+    testWidgets('copies a fence in streaming text', (tester) async {
+      await tester.pumpWidget(_host(const StreamingBubble(
+        text: 'Here:\n```sh\nls -la\n```\n',
+        status: null,
+        toolCalls: [],
+      )));
+
+      await tester.tap(find.byTooltip('Copy'));
+      await tester.pump();
+      expect(copied, ['ls -la']);
+      await tester.pump(const Duration(seconds: 3));
+    });
   });
 
   testWidgets('streamed fences wrap too', (tester) async {

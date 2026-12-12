@@ -10,10 +10,11 @@
 /// and unfolds on tap. Code never scrolls sideways — long lines wrap.
 library;
 
+import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 
 import '../protocol/protocol.dart';
@@ -143,12 +144,42 @@ List<_Segment> _segment(String content, List<CodeBlock> codeBlocks) {
 
 /// The dark code panel shared by server-highlighted blocks and the fences
 /// `GptMarkdown` finds in streaming text. Lines wrap at the bubble edge.
-class _CodeFrame extends StatelessWidget {
+/// The header's copy button puts the whole body on the clipboard; the body
+/// is selectable, so one line of a longer block can be copied too.
+class _CodeFrame extends StatefulWidget {
   final String? language;
   final String? note;
-  final InlineSpan code;
+  final TextSpan code;
 
   const _CodeFrame({this.language, this.note, required this.code});
+
+  @override
+  State<_CodeFrame> createState() => _CodeFrameState();
+}
+
+class _CodeFrameState extends State<_CodeFrame> {
+  /// Running for a moment after a copy, while the button shows a check mark.
+  Timer? _copiedTimer;
+
+  Future<void> _copy() async {
+    // No trailing newline: pasted into a shell, it would run the last
+    // command before the user can look at it.
+    final text = widget.code.toPlainText().trimRight();
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    _copiedTimer?.cancel();
+    setState(() {
+      _copiedTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted) setState(() => _copiedTimer = null);
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -156,6 +187,7 @@ class _CodeFrame extends StatelessWidget {
         .textTheme
         .labelSmall
         ?.copyWith(color: Colors.white38);
+    final copied = _copiedTimer != null;
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -166,22 +198,29 @@ class _CodeFrame extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (language != null || note != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              child: Row(
-                children: [
-                  if (language != null) Text(language!, style: labelStyle),
-                  const Spacer(),
-                  if (note != null) Text(note!, style: labelStyle),
-                ],
-              ),
-            ),
           Padding(
-            padding: const EdgeInsets.all(12),
-            child: Text.rich(
-              code,
-              softWrap: true,
+            padding: const EdgeInsets.fromLTRB(12, 0, 0, 0),
+            child: Row(
+              children: [
+                if (widget.language != null)
+                  Text(widget.language!, style: labelStyle),
+                const Spacer(),
+                if (widget.note != null) Text(widget.note!, style: labelStyle),
+                IconButton(
+                  tooltip: copied ? 'Copied' : 'Copy',
+                  onPressed: _copy,
+                  iconSize: 16,
+                  visualDensity: VisualDensity.compact,
+                  color: Colors.white54,
+                  icon: Icon(copied ? Icons.check : Icons.copy),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: SelectableText.rich(
+              widget.code,
               style: const TextStyle(
                 fontFamily: codeFontFamily,
                 fontSize: 13,
