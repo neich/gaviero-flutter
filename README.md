@@ -136,6 +136,18 @@ and the desktop resolves the skill on send. `\$` stays literal. Needs a gaviero
 build that advertises `skill_completions` (protocol 1.8); older desktops simply
 show no suggestions.
 
+## Previous prompts
+
+The ↑ / ↓ buttons at the left of the slash chips walk the viewed
+conversation's sent prompts, like Up / Down in the desktop chat. ↑ puts the
+previous prompt in the box, ready to edit or resend. ↓ goes to the next one,
+and ↓ past the newest gives back what you were typing. Sending ends browsing,
+and the next ↑ starts again from the newest. The list is every user message
+loaded on the phone; scroll up to load older pages. Truncated prompts
+(over 128 KiB) are left out. A hardware keyboard's arrow keys follow the
+desktop rule: Up browses only from an empty box or while browsing, and moves
+the caret first in a multi-line prompt.
+
 ## Sections
 
 A bar at the top of every connected screen switches between **Files**,

@@ -11,6 +11,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gaviero_remote/src/state/app_state.dart';
 import 'package:gaviero_remote/src/state/controller.dart';
@@ -414,6 +415,195 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(completionRequests(socket), isEmpty);
       expect(find.byKey(const Key('file-suggestions')), findsNothing);
+    });
+  });
+
+  group('sent-prompt history', () {
+    Future<void> message(
+      WidgetTester tester,
+      CapturingSocket socket, {
+      String convId = 'c1',
+      required int seq,
+      String role = 'user',
+      required String content,
+      bool truncated = false,
+    }) async {
+      await tester.runAsync(() async {
+        socket.serverSend({
+          'version': {'major': 1, 'minor': 0},
+          'instance_id': 'i1',
+          'seq': _seq++,
+          'revision': 1,
+          'type': 'message_complete',
+          'payload': {
+            'conv_id': convId,
+            'message': {
+              'seq': seq,
+              'role': role,
+              'content': content,
+              'truncated': truncated,
+              'tool_calls': <String>[],
+              'code_blocks': <Object>[],
+            },
+          },
+        });
+        await Future<void>.delayed(Duration.zero);
+      });
+      await tester.pump();
+    }
+
+    /// c1 holds three prompts with answers between them.
+    Future<(RemoteController, CapturingSocket)> withPrompts(
+      WidgetTester tester, {
+      List<String> capabilities = const [],
+    }) async {
+      final (controller, socket) = (await tester.runAsync(
+        () => connectedController(capabilities: capabilities),
+      ))!;
+      await tester.pumpWidget(host(controller));
+      await message(tester, socket, seq: 1, content: 'first prompt');
+      await message(tester, socket, seq: 2, role: 'assistant', content: 'a1');
+      await message(tester, socket, seq: 3, content: 'second prompt');
+      await message(tester, socket, seq: 4, role: 'assistant', content: 'a2');
+      await message(tester, socket, seq: 5, content: 'third prompt');
+      return (controller, socket);
+    }
+
+    String boxText(WidgetTester tester) =>
+        tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
+    IconButton arrow(WidgetTester tester, IconData icon) =>
+        tester.widget<IconButton>(find.widgetWithIcon(IconButton, icon));
+
+    Future<void> tapArrow(WidgetTester tester, IconData icon) async {
+      await tester.tap(find.widgetWithIcon(IconButton, icon));
+      await tester.pump();
+    }
+
+    testWidgets('no sent prompt, no arrows', (tester) async {
+      final (controller, socket) =
+          (await tester.runAsync(connectedController))!;
+      await tester.pumpWidget(host(controller));
+      await message(tester, socket, seq: 1, role: 'assistant', content: 'hi');
+      expect(find.byTooltip('Previous prompt'), findsNothing);
+      expect(find.byTooltip('Next prompt'), findsNothing);
+    });
+
+    testWidgets('↑ walks back through the prompts, ↓ forward, and ↓ past the '
+        'newest gives the draft back', (tester) async {
+      await withPrompts(tester);
+      expect(arrow(tester, Icons.keyboard_arrow_down).onPressed, isNull,
+          reason: 'nothing to go forward to before browsing');
+
+      await tester.enterText(find.byType(TextField), 'half typed');
+      await tapArrow(tester, Icons.keyboard_arrow_up);
+      expect(boxText(tester), 'third prompt');
+      await tapArrow(tester, Icons.keyboard_arrow_up);
+      expect(boxText(tester), 'second prompt');
+      await tapArrow(tester, Icons.keyboard_arrow_up);
+      expect(boxText(tester), 'first prompt');
+      expect(arrow(tester, Icons.keyboard_arrow_up).onPressed, isNull,
+          reason: 'the oldest prompt is the end of the list');
+
+      await tapArrow(tester, Icons.keyboard_arrow_down);
+      expect(boxText(tester), 'second prompt');
+      await tapArrow(tester, Icons.keyboard_arrow_down);
+      expect(boxText(tester), 'third prompt');
+      await tapArrow(tester, Icons.keyboard_arrow_down);
+      expect(boxText(tester), 'half typed');
+      expect(arrow(tester, Icons.keyboard_arrow_down).onPressed, isNull);
+    });
+
+    testWidgets('a recalled prompt is edited and sent like any other, and '
+        'sending ends browsing', (tester) async {
+      final (_, socket) = await withPrompts(tester);
+      await tapArrow(tester, Icons.keyboard_arrow_up);
+      await tapArrow(tester, Icons.keyboard_arrow_up);
+      await tester.enterText(find.byType(TextField), 'second prompt, again');
+      await tester.tap(find.byTooltip('Send'));
+      await tester.pump();
+
+      final frame = socket.sent.lastWhere((f) => f['type'] == 'send_prompt');
+      expect((frame['payload'] as Map)['text'], 'second prompt, again');
+      expect(boxText(tester), isEmpty);
+      expect(arrow(tester, Icons.keyboard_arrow_down).onPressed, isNull);
+      await tapArrow(tester, Icons.keyboard_arrow_up);
+      expect(boxText(tester), 'third prompt',
+          reason: 'the next ↑ starts again from the newest prompt');
+    });
+
+    testWidgets('only the viewed conversation\'s prompts, and a truncated '
+        'one is skipped', (tester) async {
+      final (controller, socket) = await withPrompts(tester);
+      await message(tester, socket,
+          seq: 6, content: 'head of a huge prompt', truncated: true);
+      await conversationState(tester, socket, convId: 'c2', isStreaming: false);
+      await message(tester, socket, convId: 'c2', seq: 1, content: 'c2 only');
+
+      await tapArrow(tester, Icons.keyboard_arrow_up);
+      expect(boxText(tester), 'third prompt');
+
+      controller.state.view('c2');
+      await tester.pump();
+      expect(arrow(tester, Icons.keyboard_arrow_down).onPressed, isNull,
+          reason: 'browsing belonged to the other tab');
+      await tapArrow(tester, Icons.keyboard_arrow_up);
+      expect(boxText(tester), 'c2 only');
+      expect(arrow(tester, Icons.keyboard_arrow_up).onPressed, isNull);
+    });
+
+    testWidgets('hardware arrow keys follow the desktop rule', (tester) async {
+      await withPrompts(tester);
+      await tester.showKeyboard(find.byType(TextField));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(boxText(tester), 'third prompt', reason: 'Up on an empty box');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(boxText(tester), 'second prompt');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(boxText(tester), 'third prompt');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(boxText(tester), isEmpty);
+
+      // Each edit is drawn before the next key, as on a device: the caret
+      // keys read the laid-out text.
+      Future<void> type(String text) async {
+        await tester.enterText(find.byType(TextField), text);
+        await tester.pump();
+      }
+
+      await type('a draft');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(boxText(tester), 'a draft',
+          reason: 'Up never replaces a draft from the keyboard');
+
+      await type('');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(boxText(tester), 'third prompt');
+      await type('line one\nline two');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(boxText(tester), 'line one\nline two',
+          reason: 'Up below the first line moves the caret first');
+    });
+
+    testWidgets('a recalled @path does not ask for completions',
+        (tester) async {
+      final (_, socket) =
+          await withPrompts(tester, capabilities: ['file_completions']);
+      await message(tester, socket, seq: 6, content: 'read @src/main.rs');
+      await tapArrow(tester, Icons.keyboard_arrow_up);
+      expect(boxText(tester), 'read @src/main.rs');
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+          socket.sent.where((f) => f['type'] == 'request_file_completions'),
+          isEmpty);
     });
   });
 
