@@ -8,12 +8,18 @@
 /// asks for catalog skills (`skill_completions`) the same way. While the viewed
 /// conversation has a pending turn review (`turn_review`) prompts are held:
 /// Send is disabled for anything but a slash line, with a hint.
+///
+/// ↑ / ↓ (pinned left of the chips, and the arrow keys of a hardware
+/// keyboard) walk the viewed conversation's sent prompts like the desktop's
+/// Up/Down: ↑ puts the previous prompt in the box to edit or resend, ↓ the
+/// next, and ↓ past the newest gives back what was being typed.
 library;
 
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../protocol/protocol.dart';
 import '../state/controller.dart';
@@ -100,6 +106,19 @@ class _ComposerState extends State<Composer> {
   List<String> _files = const [];
   List<_SkillMatch> _skills = const [];
 
+  /// While browsing sent prompts: the conversation and `seq` of the one in
+  /// the box. A `seq`, not an index, so older pages loading underneath do not
+  /// move it. Browsing another conversation than the viewed one counts as
+  /// not browsing.
+  ({String convId, int seq})? _recalled;
+
+  /// What the box held when browsing began; ↓ past the newest restores it.
+  String _draft = '';
+
+  /// Set while browsing writes the box, so a recalled `@path` / `$skill` at
+  /// its end does not ask for completions nobody typed.
+  bool _recalling = false;
+
   RemoteController get controller => widget.controller;
 
   @override
@@ -157,7 +176,7 @@ class _ComposerState extends State<Composer> {
   }
 
   void _onTextChanged() {
-    final token = _token;
+    final token = _recalling ? null : _token;
     if (token == null) {
       _completionTimer?.cancel();
       if (_shown != null) setState(_clearSuggestions);
@@ -244,6 +263,120 @@ class _ComposerState extends State<Composer> {
     _focus.requestFocus();
   }
 
+  // ── Sent-prompt history (the desktop's Up/Down) ─────────────────────
+
+  /// The viewed conversation's sent prompts, oldest first — the desktop's
+  /// list: every user message of the conversation, as far back as its pages
+  /// are loaded here. A truncated one holds only the head of the prompt, so
+  /// resending it would be wrong; it is left out.
+  List<Message> get _sentPrompts => [
+        for (final message in controller.state.viewed?.messages ?? const [])
+          if (message.role == Role.user && !message.truncated) message
+      ];
+
+  int? get _recalledSeq {
+    final recalled = _recalled;
+    return recalled != null && recalled.convId == controller.state.viewedId
+        ? recalled.seq
+        : null;
+  }
+
+  bool get _browsing => _recalledSeq != null;
+
+  /// The prompt ↑ would show next, or null.
+  Message? get _olderPrompt {
+    final seq = _recalledSeq;
+    Message? older;
+    for (final message in _sentPrompts) {
+      if (seq != null && message.seq >= seq) break;
+      older = message;
+    }
+    return older;
+  }
+
+  void _historyUp() {
+    final older = _olderPrompt;
+    final convId = controller.state.viewedId;
+    if (older == null || convId == null) return;
+    if (!_browsing) _draft = _text.text;
+    _recalled = (convId: convId, seq: older.seq);
+    _putText(older.content);
+  }
+
+  void _historyDown() {
+    final seq = _recalledSeq;
+    if (seq == null) return;
+    for (final message in _sentPrompts) {
+      if (message.seq > seq) {
+        _recalled = (convId: _recalled!.convId, seq: message.seq);
+        _putText(message.content);
+        return;
+      }
+    }
+    final draft = _draft;
+    _endBrowsing();
+    _putText(draft);
+  }
+
+  void _endBrowsing() {
+    _recalled = null;
+    _draft = '';
+  }
+
+  /// Fills the box with the caret at the end, as the desktop does. Focus is
+  /// left alone: ↑ then Send resends without opening the keyboard.
+  void _putText(String text) {
+    _recalling = true;
+    try {
+      _text.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    } finally {
+      _recalling = false;
+    }
+    setState(() {});
+  }
+
+  /// Arrow keys of a hardware keyboard, with the desktop's rule: Up browses
+  /// only from an empty box or while already browsing (else it would replace
+  /// a draft the user meant to move the caret in), and either key first moves
+  /// the caret through a multi-line prompt — it browses only from the first
+  /// line (Up) or the last line (Down).
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final up = event.logicalKey == LogicalKeyboardKey.arrowUp;
+    final down = event.logicalKey == LogicalKeyboardKey.arrowDown;
+    if (!up && !down) return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isShiftPressed ||
+        keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final selection = _text.selection;
+    final text = _text.text;
+    if (!selection.isValid || !selection.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    final caret = selection.baseOffset.clamp(0, text.length);
+    if (up) {
+      if (text.isNotEmpty && !_browsing) return KeyEventResult.ignored;
+      if (text.substring(0, caret).contains('\n')) {
+        return KeyEventResult.ignored;
+      }
+      if (_olderPrompt == null) return KeyEventResult.ignored;
+      _historyUp();
+      return KeyEventResult.handled;
+    }
+    if (!_browsing || text.substring(caret).contains('\n')) {
+      return KeyEventResult.ignored;
+    }
+    _historyDown();
+    return KeyEventResult.handled;
+  }
+
   Future<bool> _confirm(String command) async {
     // Clearing the chat does not decide its turn review: the next prompt
     // stays held, so say so before the user expects a fresh start.
@@ -299,6 +432,7 @@ class _ComposerState extends State<Composer> {
     final text = _text.text.trim();
     if (text.isEmpty) return;
     if (text.startsWith('/')) {
+      setState(_endBrowsing);
       _text.clear();
       await _sendSlashLine(text);
       return;
@@ -311,6 +445,7 @@ class _ComposerState extends State<Composer> {
           'or send it from the desktop.');
       return;
     }
+    setState(_endBrowsing);
     _text.clear();
     final outcome = await controller.sendPrompt(text);
     if (mounted) showOutcome(context, outcome);
@@ -341,6 +476,7 @@ class _ComposerState extends State<Composer> {
     final suggestingFiles = connected && _files.isNotEmpty;
     final suggestingSkills = connected && _skills.isNotEmpty;
     final reviewPending = _turnReviewPending;
+    final hasHistory = connected && _sentPrompts.isNotEmpty;
     return SafeArea(
       top: false,
       child: Column(
@@ -393,22 +529,45 @@ class _ComposerState extends State<Composer> {
             _FileSuggestions(
                 paths: _files,
                 onSelected: (path) => _acceptSuggestion('@$path'))
-          else if (connected && allowed.isNotEmpty)
+          else if (connected && (allowed.isNotEmpty || hasHistory))
             SizedBox(
               height: 40,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
                 children: [
-                  for (final command in allowed)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ActionChip(
-                        label: Text(command),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => _onChipTap(command),
-                      ),
+                  // Pinned, not scrolled away with the chips.
+                  if (hasHistory) ...[
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Previous prompt',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _olderPrompt != null ? _historyUp : null,
+                      icon: const Icon(Icons.keyboard_arrow_up),
                     ),
+                    IconButton(
+                      tooltip: 'Next prompt',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _browsing ? _historyDown : null,
+                      icon: const Icon(Icons.keyboard_arrow_down),
+                    ),
+                  ],
+                  Expanded(
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: EdgeInsets.only(
+                          left: hasHistory ? 4 : 10, right: 10),
+                      children: [
+                        for (final command in allowed)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ActionChip(
+                              label: Text(command),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _onChipTap(command),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -418,24 +577,31 @@ class _ComposerState extends State<Composer> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Expanded(
-                  child: TextField(
-                    controller: _text,
-                    focusNode: _focus,
-                    enabled: connected,
-                    minLines: 1,
-                    maxLines: 6,
-                    textInputAction: TextInputAction.newline,
-                    decoration: InputDecoration(
-                      hintText: !connected
-                          ? 'Offline'
-                          : reviewPending
-                              ? 'Review pending — slash commands only'
-                              : 'Message the agent…',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
+                  // Sees the field's arrow keys before the text-editing
+                  // shortcuts do; what it ignores still moves the caret.
+                  child: Focus(
+                    canRequestFocus: false,
+                    skipTraversal: true,
+                    onKeyEvent: _onKey,
+                    child: TextField(
+                      controller: _text,
+                      focusNode: _focus,
+                      enabled: connected,
+                      minLines: 1,
+                      maxLines: 6,
+                      textInputAction: TextInputAction.newline,
+                      decoration: InputDecoration(
+                        hintText: !connected
+                            ? 'Offline'
+                            : reviewPending
+                                ? 'Review pending — slash commands only'
+                                : 'Message the agent…',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 10),
                       ),
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 10),
                     ),
                   ),
                 ),
