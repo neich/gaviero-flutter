@@ -149,6 +149,128 @@ void main() {
     expect(payload.containsKey('updated_input'), isFalse);
   });
 
+  Future<RemoteController> pumpAsk(
+    WidgetTester tester, {
+    List<String> capabilities = const [Capability.typedAnswers],
+    required void Function(CapturingSocket) onSocket,
+  }) async {
+    final (controller, socket) = (await tester.runAsync(
+        () => connectedController(capabilities: capabilities)))!;
+    onSocket(socket);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: PermissionCard(controller: controller, request: askRequest),
+        ),
+      ),
+    ));
+    return controller;
+  }
+
+  /// Scrolls [finder] into view and lays the frame out, so a tap hits it.
+  Future<void> reveal(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.pump();
+  }
+
+  Map<String, Object?> decisionPayload(CapturingSocket socket) =>
+      socket.sent.lastWhere((f) => f['type'] == 'permission_decision')[
+          'payload'] as Map<String, Object?>;
+
+  testWidgets(
+      'a typed answer replaces a single-choice option and joins a '
+      'multi-choice one', (tester) async {
+    late CapturingSocket socket;
+    await pumpAsk(tester, onSocket: (s) => socket = s);
+    final answerButton = find.widgetWithText(FilledButton, 'Answer');
+    final firstTyped = find.descendant(
+        of: find.byKey(const ValueKey('typed-answer-0')),
+        matching: find.byType(TextField));
+    final secondTyped = find.descendant(
+        of: find.byKey(const ValueKey('typed-answer-1')),
+        matching: find.byType(TextField));
+    expect(find.text('Type your own answer'), findsNWidgets(2));
+
+    // Single choice: typing takes the place of the picked option.
+    await reveal(tester, find.text('simd-json'));
+    await tester.tap(find.text('simd-json'));
+    await tester.pump();
+    await reveal(tester, firstTyped);
+    await tester.enterText(firstTyped, '  bincode, behind a flag ');
+    await tester.pump();
+    expect(
+        tester
+            .widget<Icon>(find.descendant(
+                of: find.widgetWithText(Card, 'simd-json'),
+                matching: find.byType(Icon)))
+            .icon,
+        Icons.radio_button_unchecked);
+
+    // Multi choice: a pick plus a typed answer.
+    await reveal(tester, find.text('integration'));
+    await tester.tap(find.text('integration'));
+    await tester.pump();
+    await reveal(tester, secondTyped);
+    await tester.enterText(secondTyped, 'property tests');
+    await tester.pump();
+
+    await reveal(tester, answerButton);
+    await tester.tap(answerButton);
+    await tester.pump();
+    final payload = decisionPayload(socket);
+    expect(payload['answers'], [
+      <int>[],
+      [1]
+    ]);
+    expect(payload['typed_answers'], ['bincode, behind a flag', 'property tests']);
+  });
+
+  testWidgets('a blank typed answer is no answer, and an option unchooses it',
+      (tester) async {
+    late CapturingSocket socket;
+    await pumpAsk(tester, onSocket: (s) => socket = s);
+    final answerButton = find.widgetWithText(FilledButton, 'Answer');
+    final firstTyped = find.descendant(
+        of: find.byKey(const ValueKey('typed-answer-0')),
+        matching: find.byType(TextField));
+
+    await reveal(tester, find.text('unit'));
+    await tester.tap(find.text('unit'));
+    await tester.pump();
+    await reveal(tester, firstTyped);
+    await tester.tap(firstTyped);
+    await tester.enterText(firstTyped, '   ');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(answerButton).onPressed, isNull);
+
+    // Text typed, then an option picked: the option answers, the text stays
+    // on screen but is not sent.
+    await tester.enterText(firstTyped, 'bincode');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(answerButton).onPressed, isNotNull);
+    await reveal(tester, find.text('serde_json'));
+    await tester.tap(find.text('serde_json'));
+    await tester.pump();
+    expect(find.text('bincode'), findsOneWidget);
+
+    await reveal(tester, answerButton);
+    await tester.tap(answerButton);
+    await tester.pump();
+    final payload = decisionPayload(socket);
+    expect(payload['answers'], [
+      [0],
+      [0]
+    ]);
+    expect(payload.containsKey('typed_answers'), isFalse);
+  });
+
+  testWidgets('no typed-answer row without the server capability',
+      (tester) async {
+    await pumpAsk(tester, capabilities: const [], onSocket: (_) {});
+    expect(find.text('Type your own answer'), findsNothing);
+    expect(find.byKey(const ValueKey('typed-answer-0')), findsNothing);
+  });
+
   testWidgets('a plain allow sends no answers key', (tester) async {
     final (controller, socket) =
         (await tester.runAsync(connectedController))!;

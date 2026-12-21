@@ -158,6 +158,7 @@ final class RemoteController extends ChangeNotifier {
     String requestId, {
     required bool allow,
     List<List<int>>? answers,
+    List<String>? typedAnswers,
     String? message,
     PermissionGrant? grant,
   }) => connection.send(
@@ -165,10 +166,16 @@ final class RemoteController extends ChangeNotifier {
       requestId: requestId,
       allow: allow,
       answers: answers,
+      typedAnswers: typedAnswers,
       message: message,
       grant: grant,
     ),
   );
+
+  /// The server advertises [Capability.typedAnswers]: a question may be
+  /// answered with the user's own text, beside or instead of its options.
+  bool get supportsTypedAnswers =>
+      connection.hello?.hasCapability(Capability.typedAnswers) ?? false;
 
   /// The server advertises [Capability.permissionTurnGrant]: an allow may
   /// carry `grant: mcp_server_turn` for a request with `mcp_server`.

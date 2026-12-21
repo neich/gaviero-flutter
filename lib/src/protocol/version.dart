@@ -2,7 +2,7 @@
 /// `protocol/protocol.schema.json` (Plan A owns 1.0, Plan C owns the 1.1
 /// additions, 1.2 adds turn review, 1.5 turn-review folders, 1.6 permission
 /// grants, 1.7 shell history, 1.8 skill completions, 1.10 swarm activity,
-/// 1.11 CLI runs; a
+/// 1.11 CLI runs, 1.13 typed answers; a
 /// codec test asserts
 /// these constants
 /// match the vendored schema).
@@ -33,7 +33,7 @@ final class ProtocolVersion {
   String toString() => '$major.$minor';
 }
 
-const protocolVersion = ProtocolVersion(1, 12);
+const protocolVersion = ProtocolVersion(1, 13);
 const wsSubprotocol = 'gaviero.v1';
 const wsPath = '/v1/ws';
 
@@ -83,6 +83,11 @@ abstract final class Capability {
   /// 1.11: `GET /v1/cli-runs` lists the machine's `gaviero-cli` runs and
   /// `GET /v1/cli-runs/<id>` reads one in the `request_swarm` shape.
   static const cliRuns = 'cli_runs';
+
+  /// 1.13: every question accepts the user's own answer per question in
+  /// `permission_decision.typed_answers`, as the desktop's "type your own
+  /// answer" row does.
+  static const typedAnswers = 'typed_answers';
 }
 
 /// `before_seq` to send to a server without [Capability.latestPage]: 2^53 − 1,
