@@ -275,6 +275,11 @@ final class PermissionDecision extends ClientPayload {
   /// permissions; never a tool-input document.
   final List<List<int>>? answers;
 
+  /// 1.13 ([Capability.typedAnswers]): per question, the answer the user
+  /// typed instead of (single choice) or beside (multi choice) the options;
+  /// an empty string means none. Sent only with [answers].
+  final List<String>? typedAnswers;
+
   /// Free text on deny.
   final String? message;
 
@@ -287,6 +292,7 @@ final class PermissionDecision extends ClientPayload {
     required this.requestId,
     required this.allow,
     this.answers,
+    this.typedAnswers,
     this.message,
     this.grant,
   });
@@ -301,6 +307,12 @@ final class PermissionDecision extends ClientPayload {
                 for (final q in json['answers'] as List<Object?>)
                   [for (final i in q as List<Object?>) i as int],
               ],
+        typedAnswers: json['typed_answers'] == null
+            ? null
+            : [
+                for (final text in json['typed_answers'] as List<Object?>)
+                  text as String,
+              ],
         message: json['message'] as String?,
         grant: json['grant'] == null
             ? null
@@ -314,6 +326,7 @@ final class PermissionDecision extends ClientPayload {
   Map<String, Object?> toPayloadJson() {
     final map = <String, Object?>{'request_id': requestId, 'allow': allow};
     _put(map, 'answers', answers);
+    _put(map, 'typed_answers', typedAnswers);
     _put(map, 'message', message);
     _put(map, 'grant', grant?.wire);
     return map;

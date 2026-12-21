@@ -5,6 +5,11 @@
 /// (`permission_closed` / `stale_request`) dismisses without an error —
 /// losing that race is normal.
 ///
+/// Every question ends with a "Type your own answer" row when the server
+/// takes one (protocol 1.13 `typed_answers`), as the desktop overlay does:
+/// on a single-choice question it replaces the options, on a multi-choice
+/// one it joins them. The text travels as `typed_answers`, one per question.
+///
 /// A plain request offers every answer the desktop overlay does, labelled
 /// with its key: `y` Allow, `n` Deny, `a` Allow for session, `A` all tools of
 /// the MCP server, `p` Allow all until the next prompt (protocol 1.6
@@ -39,6 +44,10 @@ class _PermissionCardState extends State<PermissionCard>
     with AutomaticKeepAliveClientMixin {
   late List<Set<int>> _selections;
 
+  /// Per question: the "type your own answer" row is chosen, and its text.
+  late List<bool> _typedOn;
+  List<TextEditingController> _typed = const [];
+
   // The card is a row of the chat's message list; scrolling up to read the
   // explanation or an earlier question must not drop the picked answers.
   @override
@@ -59,23 +68,71 @@ class _PermissionCardState extends State<PermissionCard>
   }
 
   void _initSelections() {
-    _selections = [
-      for (final _ in widget.request.ask?.questions ?? <AskQuestion>[])
-        <int>{},
-    ];
+    final questions = widget.request.ask?.questions ?? <AskQuestion>[];
+    _selections = [for (final _ in questions) <int>{}];
+    _typedOn = [for (final _ in questions) false];
+    for (final controller in _typed) {
+      controller.dispose();
+    }
+    _typed = [for (final _ in questions) TextEditingController()];
   }
 
   Ask? get _ask => widget.request.ask;
 
+  bool get _offersTypedAnswers => widget.controller.supportsTypedAnswers;
+
+  /// The typed answer of question [q], when it is chosen and not blank.
+  String? _typedAnswer(int q) {
+    if (!_offersTypedAnswers || !_typedOn[q]) return null;
+    final text = _typed[q].text.trim();
+    return text.isEmpty ? null : text;
+  }
+
+  /// Every question answered as the desktop requires: exactly one answer on
+  /// a single-choice question, at least one on a multi-choice one — a typed
+  /// answer counting as one.
   bool get _answersComplete {
     final ask = _ask;
     if (ask == null) return true;
     for (var i = 0; i < ask.questions.length; i++) {
-      if (!ask.questions[i].multiSelect && _selections[i].length != 1) {
-        return false;
-      }
+      final count = _selections[i].length + (_typedAnswer(i) == null ? 0 : 1);
+      if (ask.questions[i].multiSelect ? count == 0 : count != 1) return false;
     }
     return true;
+  }
+
+  void _pickOption(int q, int option) {
+    setState(() {
+      final selection = _selections[q];
+      if (_ask!.questions[q].multiSelect) {
+        selection.contains(option)
+            ? selection.remove(option)
+            : selection.add(option);
+      } else {
+        selection
+          ..clear()
+          ..add(option);
+        _typedOn[q] = false;
+      }
+    });
+  }
+
+  void _chooseTyped(int q, bool on) {
+    setState(() {
+      _typedOn[q] = on;
+      if (on && !_ask!.questions[q].multiSelect) _selections[q].clear();
+    });
+  }
+
+  /// `typed_answers` for the wire: one entry per question, or null when no
+  /// question has one (the frame then reads as before 1.13).
+  List<String>? get _typedAnswersToSend {
+    final ask = _ask;
+    if (ask == null) return null;
+    final typed = [
+      for (var i = 0; i < ask.questions.length; i++) _typedAnswer(i) ?? '',
+    ];
+    return typed.any((text) => text.isNotEmpty) ? typed : null;
   }
 
   /// Standing answers offered beside Allow / Deny, in the desktop overlay's
@@ -172,6 +229,7 @@ class _PermissionCardState extends State<PermissionCard>
       answers: allow && ask != null
           ? [for (final s in _selections) (s.toList()..sort())]
           : null,
+      typedAnswers: allow ? _typedAnswersToSend : null,
       message: !allow && _denyNote.text.trim().isNotEmpty
           ? _denyNote.text.trim()
           : null,
@@ -223,8 +281,17 @@ class _PermissionCardState extends State<PermissionCard>
                   _QuestionCard(
                     question: _ask!.questions[i],
                     selection: _selections[i],
-                    onChanged: (selection) =>
-                        setState(() => _selections[i] = selection),
+                    onOption: (option) => _pickOption(i, option),
+                    typed: _offersTypedAnswers
+                        ? _TypedAnswerTile(
+                            key: ValueKey('typed-answer-$i'),
+                            controller: _typed[i],
+                            selected: _typedOn[i],
+                            multiSelect: _ask!.questions[i].multiSelect,
+                            onChosen: (on) => _chooseTyped(i, on),
+                            onEdited: () => setState(() {}),
+                          )
+                        : null,
                   ),
               if (_showDenyNote)
                 Padding(
@@ -294,6 +361,9 @@ class _PermissionCardState extends State<PermissionCard>
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
     _denyNote.dispose();
+    for (final controller in _typed) {
+      controller.dispose();
+    }
     super.dispose();
   }
 }
@@ -425,12 +495,17 @@ class _InputPreview extends StatelessWidget {
 class _QuestionCard extends StatelessWidget {
   final AskQuestion question;
   final Set<int> selection;
-  final ValueChanged<Set<int>> onChanged;
+  final ValueChanged<int> onOption;
+
+  /// The "type your own answer" row after the options; null when the server
+  /// cannot take one.
+  final Widget? typed;
 
   const _QuestionCard({
     required this.question,
     required this.selection,
-    required this.onChanged,
+    required this.onOption,
+    required this.typed,
   });
 
   @override
@@ -472,19 +547,82 @@ class _QuestionCard extends StatelessWidget {
               option: question.options[i],
               selected: selection.contains(i),
               multiSelect: question.multiSelect,
-              onTap: () {
-                final next = Set<int>.from(selection);
-                if (question.multiSelect) {
-                  next.contains(i) ? next.remove(i) : next.add(i);
-                } else {
-                  next
-                    ..clear()
-                    ..add(i);
-                }
-                onChanged(next);
-              },
+              onTap: () => onOption(i),
             ),
+          ?typed,
         ],
+      ),
+    );
+  }
+}
+
+/// The user's own answer, always offered after the agent's options. Typing
+/// or tapping the field chooses it; on a single-choice question, choosing an
+/// option instead keeps the text but unchooses it. Blank is no answer.
+class _TypedAnswerTile extends StatelessWidget {
+  final TextEditingController controller;
+  final bool selected;
+  final bool multiSelect;
+  final ValueChanged<bool> onChosen;
+  final VoidCallback onEdited;
+
+  const _TypedAnswerTile({
+    super.key,
+    required this.controller,
+    required this.selected,
+    required this.multiSelect,
+    required this.onChosen,
+    required this.onEdited,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      color: selected ? scheme.primaryContainer : scheme.surfaceContainerHigh,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            InkWell(
+              onTap: () => onChosen(multiSelect ? !selected : true),
+              child: Icon(
+                multiSelect
+                    ? (selected
+                        ? Icons.check_box
+                        : Icons.check_box_outline_blank)
+                    : (selected
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked),
+                size: 18,
+                color: selected ? scheme.primary : Colors.white38,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              // One answer line that wraps as it grows; the keyboard's
+              // action key is "done", not a line break.
+              child: TextField(
+                controller: controller,
+                minLines: 1,
+                maxLines: null,
+                keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.done,
+                decoration: const InputDecoration.collapsed(
+                  hintText: 'Type your own answer',
+                ),
+                onTap: () {
+                  if (!selected) onChosen(true);
+                },
+                onChanged: (text) {
+                  if (!selected && text.trim().isNotEmpty) onChosen(true);
+                  onEdited();
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

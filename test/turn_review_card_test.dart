@@ -687,9 +687,14 @@ void main() {
       final list = find.byKey(const Key('message-list'));
       expect(find.descendant(of: list, matching: find.text('Which suites?')),
           findsOneWidget);
-      await tester.ensureVisible(find.text('simd-json'));
-      await tester.tap(find.text('simd-json'));
-      await tester.pump();
+      // Both questions answered: the desktop refuses a multi-choice
+      // question left empty.
+      for (final label in ['simd-json', 'integration']) {
+        await tester.ensureVisible(find.text(label));
+        await tester.pump();
+        await tester.tap(find.text(label));
+        await tester.pump();
+      }
 
       await tester.dragUntilVisible(
           find.text('WHY: the parser needed a fix'), list, const Offset(0, 300));
@@ -705,7 +710,7 @@ void main() {
       await tester.pump();
       expect(lastPayload(socket, 'permission_decision')['answers'], [
         [1],
-        <int>[],
+        [1],
       ]);
     });
   });
