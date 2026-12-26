@@ -80,9 +80,11 @@ class _GavieroRemoteAppState extends State<GavieroRemoteApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _notifications.appIsForeground = state == AppLifecycleState.resumed;
-    // Backgrounding kills the socket after the server's 60 s idle cull —
-    // routine, not an error. Reconnect silently on resume (§3.7).
-    if (state == AppLifecycleState.resumed) {
+    // The socket is closed shortly after backgrounding — routine, not an
+    // error. Reconnect silently on resume (§3.7).
+    if (state == AppLifecycleState.paused) {
+      _hub.onAppPaused();
+    } else if (state == AppLifecycleState.resumed) {
       _hub.onAppResumed();
     }
   }

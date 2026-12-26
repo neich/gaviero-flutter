@@ -24,6 +24,10 @@ final class RemoteHub extends ChangeNotifier {
   /// shown beyond this is closed.
   static const maxSessions = 4;
 
+  /// How long the visible session keeps its socket after the app leaves the
+  /// screen, so a quick look at another app does not cost a reconnect.
+  static const backgroundGrace = Duration(seconds: 30);
+
   final InstanceStore instanceStore;
   final DirectoryClient directoryClient;
 
@@ -44,6 +48,8 @@ final class RemoteHub extends ChangeNotifier {
   RemoteController? _session;
   bool _showingInstances = false;
   String? _needsPairingHost;
+  Timer? _backgroundTimer;
+  bool _suspended = false;
 
   RemoteHub({
     InstanceStore? instanceStore,
@@ -193,6 +199,8 @@ final class RemoteHub extends ChangeNotifier {
       tlsCa: machine.tlsCa,
       relayHost: machine.relayHost,
     );
+    // Dialled while the app was already in the background (a slow start).
+    if (_suspended) await connection.suspend();
   }
 
   /// Close the visible session entirely; the picker is shown.
@@ -225,11 +233,26 @@ final class RemoteHub extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// App resumed from background: a dead socket is routine (the server culls
-  /// after 60 s without traffic). Refresh the directory first so an instance
+  /// The app left the screen. The relay alert service keeps this process
+  /// alive, so an open socket would be pinged every 20 s (and streamed every
+  /// delta) for as long as the phone is on; it is closed after
+  /// [backgroundGrace]. Alerts do not need it: they come from the service.
+  void onAppPaused() {
+    _backgroundTimer?.cancel();
+    _backgroundTimer = Timer(backgroundGrace, () {
+      _suspended = true;
+      final session = _session;
+      if (session != null) unawaited(session.connection.suspend());
+    });
+  }
+
+  /// App resumed from background, where [onAppPaused] closed the socket or
+  /// the network dropped it. Refresh the directory first so an instance
   /// whose URL changed while we were away is followed; otherwise reconnect
   /// silently. Only the visible session holds a socket.
   Future<void> onAppResumed() async {
+    _backgroundTimer?.cancel();
+    _suspended = false;
     final session = _session;
     final current = session?.current;
     if (session == null || current == null) {
@@ -375,6 +398,7 @@ final class RemoteHub extends ChangeNotifier {
 
   @override
   void dispose() {
+    _backgroundTimer?.cancel();
     // Not stopped first: a stop finishing after dispose would notify a
     // disposed connection. Disposing cancels its timers and subscription.
     for (final s in _sessions) {
