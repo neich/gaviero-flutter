@@ -94,7 +94,15 @@ relay's `/v1/phone/stream` (NDJSON over HTTPS), one stream per relay.
   phone is locked or the app is closed. The relay sends only
   `{machine, workspace, conv, kind}`; the app writes the text.
 - **Resilience:** it reconnects on network/VPN changes and restarts after a
-  reboot (`BootReceiver.kt`).
+  reboot (`BootReceiver.kt`). An alarm finds a stream that died without
+  closing; the relay then replays what was missed (it keeps alerts for 6 h),
+  so an alert can be a few minutes late instead of lost.
+- **Battery:** an idle stream costs one radio wake-up per keepalive line. The
+  app asks the relay for one every 210 s, and drops to 60 s on a network that
+  forgets idle connections sooner. This needs a relay that knows the
+  `keepalive` parameter; an older one keeps sending every 25 s. The chat
+  connection is separate: it closes 30 s after the app leaves the screen and
+  reconnects when you come back. No wake lock is held while idle.
 - **Tapping** an alert opens `gaviero-remote://open?host=&workspace=&conv=`,
   the conversation if the instance is paired, otherwise the instance picker.
 - **No duplicates:** in-app local notifications are skipped for relay

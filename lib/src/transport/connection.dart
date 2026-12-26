@@ -113,6 +113,10 @@ final class RemoteConnection extends ChangeNotifier {
   bool _closeHandled = false;
 
   int _attempts = 0;
+
+  /// Bumped by every dial and by [suspend]: a dial that finishes late
+  /// closes its socket instead of installing it.
+  int _dial = 0;
   int _commandCounter = 0;
   late final String _sessionNonce = _random
       .nextInt(1 << 32)
@@ -180,6 +184,30 @@ final class RemoteConnection extends ChangeNotifier {
     await _connect();
   }
 
+  /// The app went to the background: close the socket and stop dialling until
+  /// [resume]. States that hold no socket (evicted, unauthorized, …) stay.
+  Future<void> suspend() async {
+    if (_stopped) return;
+    switch (_phase) {
+      case ConnectionPhase.connecting ||
+          ConnectionPhase.handshaking ||
+          ConnectionPhase.connected ||
+          ConnectionPhase.offline:
+        break;
+      default:
+        return;
+    }
+    _dial++;
+    _reconnectTimer?.cancel();
+    _helloTimeout?.cancel();
+    final socket = _socket;
+    _failPending();
+    _teardownSocketSync();
+    _statusDetail = 'Reconnecting…';
+    _setPhase(ConnectionPhase.offline);
+    await socket?.close();
+  }
+
   String _nextCommandId() => 'cmd-$_sessionNonce-${++_commandCounter}';
 
   /// Sends a command and resolves on its single terminal response.
@@ -213,6 +241,7 @@ final class RemoteConnection extends ChangeNotifier {
         _stopped) {
       return;
     }
+    final dial = ++_dial;
     _setPhase(ConnectionPhase.connecting);
     final WsSocket socket;
     try {
@@ -226,6 +255,7 @@ final class RemoteConnection extends ChangeNotifier {
               relayHost: relayHost,
             );
     } on HandshakeException {
+      if (dial != _dial) return;
       // Reachable, but the certificate is not the one this pairing trusts
       // (wrong machine behind the relay, or its CA was regenerated).
       _statusDetail = 'Certificate not trusted — pair this machine again';
@@ -233,12 +263,13 @@ final class RemoteConnection extends ChangeNotifier {
       _scheduleReconnect();
       return;
     } catch (e) {
+      if (dial != _dial) return;
       _statusDetail = 'Instance offline';
       _setPhase(ConnectionPhase.offline);
       _scheduleReconnect();
       return;
     }
-    if (_stopped) {
+    if (_stopped || dial != _dial) {
       await socket.close();
       return;
     }

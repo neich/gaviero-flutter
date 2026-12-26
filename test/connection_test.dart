@@ -325,6 +325,68 @@ void main() {
     expect(await future, isA<CommandDropped>());
   });
 
+  test('suspend closes the socket and stays closed until resume', () {
+    fakeAsync((async) {
+      final h = Harness();
+      h.start();
+      async.flushMicrotasks();
+      h.socket.serverSend(serverEnvelope('hello', helloPayload(), seq: 1));
+      async.flushMicrotasks();
+      expect(h.connection.phase, ConnectionPhase.connected);
+
+      h.connection.suspend();
+      async.flushMicrotasks();
+      expect(h.sockets.single.clientClosed, isTrue);
+      expect(h.connection.phase, ConnectionPhase.offline);
+      async.elapse(const Duration(hours: 1));
+      expect(h.sockets, hasLength(1), reason: 'no dialling in the background');
+
+      h.connection.resume();
+      async.flushMicrotasks();
+      expect(h.sockets, hasLength(2));
+      expect(h.connection.phase, ConnectionPhase.handshaking);
+    });
+  });
+
+  test('suspend stops the reconnect loop of an offline instance', () {
+    fakeAsync((async) {
+      final h = Harness();
+      h.start();
+      async.flushMicrotasks();
+      h.socket.serverClose(1006);
+      async.flushMicrotasks();
+      expect(h.connection.phase, ConnectionPhase.offline);
+      h.connection.suspend();
+      async.elapse(const Duration(hours: 1));
+      expect(h.sockets, hasLength(1));
+    });
+  });
+
+  test('a dial that finishes after suspend is closed, not adopted', () async {
+    final dials = <Completer<WsSocket>>[];
+    final connection = RemoteConnection(
+      connector: (url, token) {
+        dials.add(Completer<WsSocket>());
+        return dials.last.future;
+      },
+    );
+    unawaited(connection.start(Uri.parse('wss://h/v1/ws'), 't',
+        tlsCa: testTlsCa, relayHost: testRelayHost));
+    await pumpEventQueue();
+    expect(connection.phase, ConnectionPhase.connecting);
+    await connection.suspend();
+    unawaited(connection.resume());
+    final late = FakeSocket(), current = FakeSocket();
+    dials[1].complete(current);
+    dials[0].complete(late);
+    await pumpEventQueue();
+    expect(late.clientClosed, isTrue);
+    expect(late.sent, isEmpty);
+    expect(current.clientClosed, isFalse);
+    expect(connection.phase, ConnectionPhase.handshaking);
+    await connection.stop();
+  });
+
   test('backoff grows exponentially and caps at 30s', () {
     final random = Random(1);
     Duration at(int attempts) =>
