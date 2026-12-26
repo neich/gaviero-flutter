@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- Held for one reconnect when the alert stream died in silence, never
+         while it is idle. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <application
         android:label="gaviero_remote"
         android:name="${applicationName}"
